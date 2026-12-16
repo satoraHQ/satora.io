@@ -55,7 +55,7 @@ console.log("Swap ID:", response.id);
 ### Monitor status & claim
 
 Wait for the status to become `serverfunded`, then claim the Arkade VHTLC to receive
-your VTXOs:
+your VTXOs. Use the WebSocket subscription; poll only as a fallback, with backoff (see [Watching swap status](/advanced/state-machine#watching-swap-status)):
 
 <Tabs>
   <Tab title="WebSocket (recommended)">
@@ -69,11 +69,16 @@ your VTXOs:
     });
     ```
   </Tab>
-  <Tab title="Polling">
+  <Tab title="Polling (fallback)">
     ```ts
+    // Fallback only. Back off while the swap waits for funding, and stop
+    // once it leaves the waiting states (serverfunded, expired, ...).
+    const STILL_WAITING = ["pending", "clientfundingseen", "clientfunded"];
+    let delayMs = 5_000;
     let swap = await client.getSwap(response.id);
-    while (swap.status !== "serverfunded" && swap.status !== "expired") {
-      await new Promise((r) => setTimeout(r, 3000));
+    while (STILL_WAITING.includes(swap.status)) {
+      await new Promise((r) => setTimeout(r, delayMs));
+      delayMs = Math.min(delayMs * 2, 30_000);
       swap = await client.getSwap(response.id);
     }
     ```
@@ -137,6 +142,7 @@ console.log("Amount to send:", response.source_amount, "sats");
 Once your VTXOs land in the VHTLC, Satora settles the Lightning invoice automatically.
 The swap reaches `serverfunded` when the invoice is paid, then `serverredeemed` once
 Satora claims your VTXOs to complete the swap. There is no claim step on your side.
+Use the WebSocket subscription; poll only as a fallback, with backoff (see [Watching swap status](/advanced/state-machine#watching-swap-status)).
 
 <Tabs>
   <Tab title="WebSocket (recommended)">
@@ -150,11 +156,16 @@ Satora claims your VTXOs to complete the swap. There is no claim step on your si
     });
     ```
   </Tab>
-  <Tab title="Polling">
+  <Tab title="Polling (fallback)">
     ```ts
+    // Fallback only. Back off while the swap waits for funding, and stop
+    // once it leaves the waiting states (serverfunded, expired, ...).
+    const STILL_WAITING = ["pending", "clientfundingseen", "clientfunded"];
+    let delayMs = 5_000;
     let swap = await client.getSwap(response.id);
-    while (swap.status !== "serverfunded" && swap.status !== "expired") {
-      await new Promise((r) => setTimeout(r, 3000));
+    while (STILL_WAITING.includes(swap.status)) {
+      await new Promise((r) => setTimeout(r, delayMs));
+      delayMs = Math.min(delayMs * 2, 30_000);
       swap = await client.getSwap(response.id);
     }
     ```
@@ -224,15 +235,21 @@ Swaps SDK into your project.
     console.log("Swap ID:", response.id);
     // ... "550e8400-e29b-41d4-a716-446655440000"
 
-    let swap = await client.getSwap(response.id);
-    while (swap.status !== "serverfunded" && swap.status !== "expired") {
-      await new Promise((r) => setTimeout(r, 3000));
-      swap = await client.getSwap(response.id);
-      console.log("Status:", swap.status);
-      // ... "pending" → "clientfunded" → "serverfunded"
-    }
+    // Subscribe over WebSocket instead of polling: the server sends the current
+    // status when you subscribe and pushes every change after that.
+    const STILL_WAITING = ["pending", "clientfundingseen", "clientfunded"];
+    const status = await new Promise<string>((resolve) => {
+      const unsubscribe = client.subscribeToSwaps([response.id], (_id, next) => {
+        console.log("Status:", next);
+        // ... "pending" → "clientfunded" → "serverfunded"
+        if (!STILL_WAITING.includes(next)) {
+          unsubscribe();
+          resolve(next);
+        }
+      });
+    });
 
-    if (swap.status === "expired") {
+    if (status === "expired") {
       throw new Error("Swap expired - invoice was not paid in time.");
     }
 
@@ -296,15 +313,21 @@ Swaps SDK into your project.
     // Send `response.source_amount` sats in VTXOs from your Arkade wallet to
     // `response.arkade_vhtlc_address`, then wait for the invoice to settle.
 
-    let swap = await client.getSwap(response.id);
-    while (swap.status !== "serverfunded" && swap.status !== "expired") {
-      await new Promise((r) => setTimeout(r, 3000));
-      swap = await client.getSwap(response.id);
-      console.log("Status:", swap.status);
-      // ... "pending" → "clientfunded" → "serverfunded"
-    }
+    // Subscribe over WebSocket instead of polling: the server sends the current
+    // status when you subscribe and pushes every change after that.
+    const STILL_WAITING = ["pending", "clientfundingseen", "clientfunded"];
+    const status = await new Promise<string>((resolve) => {
+      const unsubscribe = client.subscribeToSwaps([response.id], (_id, next) => {
+        console.log("Status:", next);
+        // ... "pending" → "clientfunded" → "serverfunded"
+        if (!STILL_WAITING.includes(next)) {
+          unsubscribe();
+          resolve(next);
+        }
+      });
+    });
 
-    if (swap.status === "expired") {
+    if (status === "expired") {
       throw new Error("Swap expired - VHTLC was not funded in time.");
     }
 

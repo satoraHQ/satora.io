@@ -293,10 +293,73 @@ These states are final - no further transitions occur:
 
 ---
 
+## Watching swap status
+
+Don't poll `getSwap` on a short fixed interval. A swap can stay `pending` for
+its whole pending timeout, and a loop every few seconds sends thousands of
+requests for a swap that may never be funded.
+
+### Subscribe over WebSocket (recommended)
+
+`subscribeToSwaps` keeps one WebSocket for all your swaps. The server sends
+each swap's current status when you subscribe and pushes every change after
+that, so you never miss a transition and send no requests while you wait.
+
+```ts
+const unsubscribe = client.subscribeToSwaps(swapIds, (swapId, status) => {
+  console.log(`${swapId}: ${status}`);
+  if (status === "serverfunded") {
+    // Claim, or update your UI
+  }
+});
+
+// Later, once the swaps you care about reach a final state:
+unsubscribe();
+```
+
+`subscribeToSwaps` needs a global `WebSocket` (browsers, React Native, Node 22+).
+Without the SDK, connect to `wss://<api host>/ws` and send
+`{"op":"subscribe","channel":"swap_status","args":["<swap id>", ...]}`. A
+connection can watch up to 256 swaps, with at most 64 ids per frame.
+
+### Poll only as a fallback
+
+If you can't keep a socket open:
+
+- **Back off.** Start at about 5 seconds and grow to about 30 seconds while the
+  swap is still `pending`, `clientfundingseen` or `clientfunded`.
+- **Stop on a final state.** Stop as soon as the swap leaves those waiting
+  states, for example on `serverfunded`, `expired` or `serverwontfund`.
+- **Batch many swaps.** Use `client.getBulkStatus(ids)` (`POST /swap/bulk-status`)
+  to fetch up to 100 statuses in one request rather than one `getSwap` per swap.
+  Call `getSwap` only for the swaps whose status changed.
+
+```ts
+const STILL_WAITING = ["pending", "clientfundingseen", "clientfunded"];
+let delayMs = 5_000;
+let waiting = swapIds;
+while (waiting.length > 0) {
+  await new Promise((r) => setTimeout(r, delayMs));
+  delayMs = Math.min(delayMs * 2, 30_000);
+  const { statuses } = await client.getBulkStatus(waiting);
+  waiting = statuses
+    .filter((s) => STILL_WAITING.includes(s.status))
+    .map((s) => s.id);
+}
+```
+
+### Quotes
+
+Request a quote when you're about to create a swap, or when the user changes
+the amount. For a displayed price, cache the quote and refresh it about once a
+minute rather than polling `getQuote` or `/quote` every few seconds.
+
+---
+
 ## Best Practices
 
 1. **Monitor `Pending` swaps** - Prompt users to pay before the ~30 minute timeout (default; configurable on the server)
-2. **Auto-claim `ServerFunded`** - Claim immediately when ready
+2. **Auto-claim `ServerFunded`** - Claim immediately when ready; get status updates over the [WebSocket](#watching-swap-status), not a tight polling loop
 3. **Handle `ClientRedeeming`** - Show a loading state; claim is in progress
 4. **Wait for `ServerRedeemed`** - This is the true success terminal, not `ClientRedeemed`
 5. **Track terminal states** - Clean up UI for completed/expired swaps

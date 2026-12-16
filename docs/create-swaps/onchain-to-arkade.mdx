@@ -50,7 +50,7 @@ console.log("Amount to send:", response.source_amount, "sats");
 
 ## Monitor Swap Status
 
-After sending on-chain BTC, wait for confirmation and the server to fund the Arkade VHTLC:
+After sending on-chain BTC, wait for confirmation and the server to fund the Arkade VHTLC. Use the WebSocket subscription; poll only as a fallback, with backoff (see [Watching swap status](/advanced/state-machine#watching-swap-status)):
 
 <Tabs>
   <Tab title="WebSocket (recommended)">
@@ -64,11 +64,16 @@ After sending on-chain BTC, wait for confirmation and the server to fund the Ark
     });
     ```
   </Tab>
-  <Tab title="Polling">
+  <Tab title="Polling (fallback)">
     ```ts
+    // Fallback only. Back off while the swap waits for funding, and stop
+    // once it leaves the waiting states (serverfunded, expired, ...).
+    const STILL_WAITING = ["pending", "clientfundingseen", "clientfunded"];
+    let delayMs = 5_000;
     let swap = await client.getSwap(response.id);
-    while (swap.status !== "serverfunded" && swap.status !== "expired") {
-      await new Promise((r) => setTimeout(r, 10_000)); // on-chain, poll less frequently
+    while (STILL_WAITING.includes(swap.status)) {
+      await new Promise((r) => setTimeout(r, delayMs));
+      delayMs = Math.min(delayMs * 2, 30_000);
       swap = await client.getSwap(response.id);
     }
     ```

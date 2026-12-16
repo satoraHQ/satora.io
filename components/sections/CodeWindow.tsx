@@ -362,14 +362,14 @@ if (!recovery.complete) {
   console.warn("Swap recovery stopped before completion:", recovery.errorMessage);
 }
 
-// Also on app startup: resume polling for any non-terminal swap in storage,
+// Also on app startup: resume status updates for any non-terminal swap in storage,
 // so users returning mid-swap don't need to re-trigger anything.
 const stored = await client.listAllSwaps();
 const NON_TERMINAL = new Set(["pending", "clientfundingseen", "clientfunded", "serverfunded"]);
-for (const s of stored.filter(x => NON_TERMINAL.has(x.response.status))) {
-  // hand each to your background poller (store/provider/service  - not a component)
-  resumePoll(s.swapId);
-}
+const open = stored.filter(x => NON_TERMINAL.has(x.response.status));
+// One shared WebSocket for all of them (store/provider/service  - not a component).
+// onSwapStatus is your background handler. Do NOT start a getSwap polling loop per swap.
+client.subscribeToSwaps(open.map(s => s.swapId), onSwapStatus);
 
 // 2. Discover pair limits ONCE (cache for the session). Use this BEFORE showing
 // the user the swap UI  - disable the flow if their balance is below min_sats.
@@ -416,24 +416,27 @@ console.log("Swap ID (save this!):", response.id);
 // 6. Present payment to user
 console.log("Pay this Lightning invoice:", response.bolt11_invoice);
 
-// 7. Poll until Satora locks the EVM side (timeout after 30 min).
-//    In production, move this into your background poller so it survives navigation.
-const POLL_INTERVAL = 3_000;  // 3s for Lightning, use 10_000 for on-chain
-const POLL_TIMEOUT = 30 * 60 * 1000; // 30 minutes
-const startTime = Date.now();
+// 7. Wait until Satora locks the EVM side. Subscribe over the WebSocket; do NOT
+//    poll getSwap every few seconds. The server sends the current status on
+//    subscribe and pushes every change after that.
+//    In production, keep this subscription in your background store/provider so it
+//    survives navigation.
+const STILL_WAITING = ["pending", "clientfundingseen", "clientfunded"];
+const status = await new Promise<string>((resolve) => {
+  const unsubscribe = client.subscribeToSwaps([response.id], (_id, next) => {
+    console.log("Status:", next);
+    // Statuses: "pending" → "clientfundingseen" → "clientfunded" → "serverfunded"
+    if (!STILL_WAITING.includes(next)) {
+      unsubscribe();
+      resolve(next);
+    }
+  });
+});
+// Fallback only, if you can't hold a WebSocket open: poll getSwap with backoff
+// (start ~5s, grow to ~30s), stop on any status outside STILL_WAITING, and use
+// client.getBulkStatus(ids) for many swaps instead of one getSwap per swap.
 
-let swap = await client.getSwap(response.id);
-while (swap.status !== "serverfunded" && swap.status !== "expired") {
-  if (Date.now() - startTime > POLL_TIMEOUT) {
-    throw new Error("Swap polling timed out  - check swap status manually");
-  }
-  await new Promise((r) => setTimeout(r, POLL_INTERVAL));
-  swap = await client.getSwap(response.id);
-  console.log("Status:", swap.status);
-  // Statuses: "pending" → "clientfundingseen" → "clientfunded" → "serverfunded"
-}
-
-if (swap.status === "expired") {
+if (status === "expired") {
   console.log("Swap expired  - no payment was received");
   return;
 }
@@ -496,15 +499,16 @@ if (!recovery.complete) {
   console.warn("Swap recovery stopped before completion:", recovery.errorMessage);
 }
 
-// Also on app startup: resume polling for any non-terminal swap in storage.
+// Also on app startup: resume status updates for any non-terminal swap in storage.
 // CRITICAL for EVM→BTC: if the user reloads after fundSwap, their EVM tokens
-// are locked and only the background poller can carry the swap to settlement
+// are locked and only the background watcher can carry the swap to settlement
 // (or surface the refund CTA if things go wrong).
 const stored = await client.listAllSwaps();
 const NON_TERMINAL = new Set(["pending", "clientfundingseen", "clientfunded", "serverfunded"]);
-for (const s of stored.filter(x => NON_TERMINAL.has(x.response.status))) {
-  resumePoll(s.swapId);  // lives in a store/provider/service  - NOT a component
-}
+const open = stored.filter(x => NON_TERMINAL.has(x.response.status));
+// One shared WebSocket for all of them; onSwapStatus lives in a store/provider/service
+//  - NOT a component. Do NOT start a getSwap polling loop per swap.
+client.subscribeToSwaps(open.map(s => s.swapId), onSwapStatus);
 
 // 2. Discover pair limits ONCE (cache for the session). Disable the flow in the UI
 // if the user's USDC balance is below min_sats-equivalent  - don't fail at getQuote().
@@ -595,25 +599,24 @@ try {
   return;
 }
 
-// 7. Poll until settlement (timeout after 30 min).
-//    In production, move this into your background poller so it survives navigation.
+// 7. Wait for settlement over the WebSocket; do NOT poll getSwap every few seconds.
+//    In production, keep this subscription in your background store/provider so it
+//    survives navigation.
 //    Reason: fundSwap already locked the user's EVM tokens  - if they close the
-//    modal now, polling MUST continue so settlement or refund can still fire.
-const POLL_INTERVAL = 3_000;
-const POLL_TIMEOUT = 30 * 60 * 1000;
-const startTime = Date.now();
+//    modal now, status updates MUST continue so settlement or refund can still fire.
+const status = await new Promise<string>((resolve) => {
+  const unsubscribe = client.subscribeToSwaps([response.id], (_id, next) => {
+    console.log("Status:", next);
+    if (next === "serverredeemed" || next === "expired") {
+      unsubscribe();
+      resolve(next);
+    }
+  });
+});
+// Fallback only, if you can't hold a WebSocket open: poll getSwap with backoff
+// (start ~5s, grow to ~30s) and use client.getBulkStatus(ids) for many swaps.
 
-let swap = await client.getSwap(response.id);
-while (swap.status !== "serverredeemed" && swap.status !== "expired") {
-  if (Date.now() - startTime > POLL_TIMEOUT) {
-    throw new Error("Swap polling timed out  - check swap status manually");
-  }
-  await new Promise((r) => setTimeout(r, POLL_INTERVAL));
-  swap = await client.getSwap(response.id);
-  console.log("Status:", swap.status);
-}
-
-if (swap.status === "serverredeemed") {
+if (status === "serverredeemed") {
   console.log("Success! BTC received on Lightning.");
 }
 
@@ -669,16 +672,16 @@ Production-ready TypeScript code using the Satora Swaps SDK that:
 
 1. **Initializes the client** using Client.builder() with ${store}
 2. **Discovers pair limits up front** using \`client.getSwapPairs()\` on app init  - cache the \`min_sats\` / \`max_sats\` / \`fee_percentage\` for every supported pair. Use these to gate the UI *before* the user even starts a swap (e.g. disable the flow, show the minimum, or hide the option entirely if the user's balance is below \`min_sats\`). Do **not** wait until \`getQuote()\` to surface this  - \`getQuote()\` is per-amount, \`getSwapPairs()\` is the source of truth for \"is this pair usable at all.\"
-3. **Gets quotes** using client.getQuote() before creating swaps  - display exchange rate, fees, and limits to user. Re-validate against \`quote.min_amount\` / \`quote.max_amount\` (which can be tighter than pair limits).
+3. **Gets quotes** using client.getQuote() before creating swaps  - display exchange rate, fees, and limits to user. Fetch a quote when the user is about to swap or changes the amount; for a displayed price, cache it and refresh about once a minute  - never poll \`getQuote()\` every few seconds. Re-validate against \`quote.min_amount\` / \`quote.max_amount\` (which can be tighter than pair limits).
 4. **Creates swaps** using client.createSwap() with the Asset enum
-5. **Handles the full swap lifecycle**: status polling → claiming (${
+5. **Handles the full swap lifecycle**: status updates via \`client.subscribeToSwaps()\` → claiming (${
     config.gasless ? "gasless" : "manual"
   }) → error recovery with refund paths
 6. **Persists and surfaces swap IDs in the UI**  - this is mandatory, not optional. The swap ID is the only recovery key for interrupted flows. Requirements:
    - **Always display the swap ID** during an active swap (copyable) so users can reference it in support or DevTools.
    - **Build a \"Swaps\" / history view** backed by \`client.listAllSwaps()\`. Each row shows: swap ID, direction, amount, status, and per-row actions (inspect, claim, refund).
    - **Never rely on the user holding a reference to an in-flight swap**  - if they close the modal or reload mid-swap, they must be able to find it again from the history view.
-7. **Polling that survives navigation and reload.** On app mount, enumerate all stored swaps via \`listAllSwaps()\`, filter for non-terminal statuses, and resume polling for each one in the background. Do **not** tie polling to the send-modal's lifecycle  - polling must live in a store/provider/service that outlives any individual view. When a non-terminal swap reaches \`serverfunded\` (BTC→EVM) the claim should fire automatically (if gasless) or surface a prominent \"Claim\" CTA in the history view.
+7. **Status updates that survive navigation and reload.** On app mount, enumerate all stored swaps via \`listAllSwaps()\`, filter for non-terminal statuses, and subscribe to them with one \`client.subscribeToSwaps(ids, handler)\` call (a single shared WebSocket). Do **not** run a fixed-interval \`getSwap()\` loop per swap; if a WebSocket is not available, poll with backoff (start ~5s, grow to ~30s), stop on final statuses, and use \`client.getBulkStatus(ids)\` for many swaps. Do **not** tie the subscription to the send-modal's lifecycle  - it must live in a store/provider/service that outlives any individual view. When a non-terminal swap reaches \`serverfunded\` (BTC→EVM) the claim should fire automatically (if gasless) or surface a prominent \"Claim\" CTA in the history view.
 8. **Recovers interrupted swaps** on app startup via \`client.recoverAllSwaps()\`  - this repopulates storage from the server for any swap the client's local storage lost and reports partial progress if recovery is interrupted.
 
 ## Complete working code examples
@@ -841,7 +844,7 @@ const client = await Client.builder()
 \`\`\`
 This enables swap tracking, volume analytics, and fee reporting in the developer dashboard.
 
-Please write clean, production-ready code based on the examples and reference above. Adapt the examples to my platform (${plat}) and requirements. Include proper error handling with try/catch around each SDK call, validation of quote limits before creating swaps, polling timeouts, and refund paths for error recovery.
+Please write clean, production-ready code based on the examples and reference above. Adapt the examples to my platform (${plat}) and requirements. Include proper error handling with try/catch around each SDK call, validation of quote limits before creating swaps, WebSocket status subscriptions (no tight polling loops), and refund paths for error recovery.
 
 **Reminder: You MUST read https://docs.satora.io/llms-full.txt before writing code. Verify every method name, parameter, and return type against the docs. The examples above are illustrative  - the docs are authoritative.**`;
 }
