@@ -8,6 +8,8 @@ icon: "money-bill-transfer"
 
 Get a quote for a specific swap. The quote includes the exchange rate, fees, gasless fee, and expected amounts.
 
+Fetch a quote when you're about to create a swap or when the user changes the amount. To show a live price, cache the quote and refresh it about once a minute; don't poll the quote endpoint every few seconds. See [Watching swap status](/advanced/state-machine#watching-swap-status) for the matching guidance on swap status.
+
 First, find the token pair you want to quote:
 
 ```ts

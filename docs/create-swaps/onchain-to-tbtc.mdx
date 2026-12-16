@@ -76,7 +76,7 @@ Send the exact `source_amount` to the exact `btc_htlc_address` or the swap will 
 
 ## Monitor Swap Status
 
-After broadcasting the BTC transaction, wait for it to confirm and for the server to fund the EVM HTLC. You can either subscribe to real-time updates or poll:
+After broadcasting the BTC transaction, wait for it to confirm and for the server to fund the EVM HTLC. Use the WebSocket subscription; poll only as a fallback, with backoff (see [Watching swap status](/advanced/state-machine#watching-swap-status)):
 
 <Tabs>
   <Tab title="WebSocket (recommended)">
@@ -90,11 +90,16 @@ After broadcasting the BTC transaction, wait for it to confirm and for the serve
     });
     ```
   </Tab>
-  <Tab title="Polling">
+  <Tab title="Polling (fallback)">
     ```ts
+    // Fallback only. Back off while the swap waits for funding, and stop
+    // once it leaves the waiting states (serverfunded, expired, ...).
+    const STILL_WAITING = ["pending", "clientfundingseen", "clientfunded"];
+    let delayMs = 5_000;
     let swap = await client.getSwap(response.id);
-    while (swap.status !== "serverfunded" && swap.status !== "expired") {
-      await new Promise((r) => setTimeout(r, 10_000)); // on-chain, poll less frequently
+    while (STILL_WAITING.includes(swap.status)) {
+      await new Promise((r) => setTimeout(r, delayMs));
+      delayMs = Math.min(delayMs * 2, 30_000);
       swap = await client.getSwap(response.id);
     }
     ```
@@ -165,15 +170,21 @@ console.log("Target:", final.target_amount, final.target_token.symbol);
     console.log("Amount to send:", response.source_amount, "sats");
 
     // Wait for the BTC to confirm and the server to fund the EVM HTLC.
-    let swap = await client.getSwap(response.id);
-    while (swap.status !== "serverfunded" && swap.status !== "expired") {
-      await new Promise((r) => setTimeout(r, 10_000));
-      swap = await client.getSwap(response.id);
-      console.log("Status:", swap.status);
-      // ... "pending" → "clientfunded" → "serverfunded"
-    }
+    // Subscribe over WebSocket instead of polling: the server sends the current
+    // status when you subscribe and pushes every change after that.
+    const STILL_WAITING = ["pending", "clientfundingseen", "clientfunded"];
+    const status = await new Promise<string>((resolve) => {
+      const unsubscribe = client.subscribeToSwaps([response.id], (_id, next) => {
+        console.log("Status:", next);
+        // ... "pending" → "clientfunded" → "serverfunded"
+        if (!STILL_WAITING.includes(next)) {
+          unsubscribe();
+          resolve(next);
+        }
+      });
+    });
 
-    if (swap.status === "expired") {
+    if (status === "expired") {
       throw new Error("Swap expired - BTC was not sent in time.");
     }
 

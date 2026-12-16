@@ -39,16 +39,22 @@ console.log("Swap ID:", response.id);
 // ... "550e8400-e29b-41d4-a716-446655440000"
 
 // #region poll-status
-let swap = await client.getSwap(response.id);
-while (swap.status !== "serverfunded" && swap.status !== "expired") {
-  await new Promise((r) => setTimeout(r, 3000));
-  swap = await client.getSwap(response.id);
-  console.log("Status:", swap.status);
-  // ... "pending" → "clientfunded" → "serverfunded"
-}
+// Subscribe over WebSocket instead of polling: the server sends the current
+// status when you subscribe and pushes every change after that.
+const STILL_WAITING = ["pending", "clientfundingseen", "clientfunded"];
+const status = await new Promise<string>((resolve) => {
+  const unsubscribe = client.subscribeToSwaps([response.id], (_id, next) => {
+    console.log("Status:", next);
+    // ... "pending" → "clientfunded" → "serverfunded"
+    if (!STILL_WAITING.includes(next)) {
+      unsubscribe();
+      resolve(next);
+    }
+  });
+});
 // #endregion poll-status
 
-if (swap.status === "expired") {
+if (status === "expired") {
   throw new Error("Swap expired - invoice was not paid in time.");
 }
 
