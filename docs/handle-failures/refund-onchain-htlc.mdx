@@ -55,6 +55,45 @@ console.log("Mining fee:", result.fee, "sats");
 
 ---
 
+## Refund from a refund file
+
+<Info>
+**SDK-only:** Refund files need `@satora/swap` 1.15.0 or later. The Satora web app can't import refund files yet, so import them with an SDK client.
+</Info>
+
+When a swap runs in a customer's browser, its refund key lives only in that browser's storage. If the swap fails (paid late, underpaid, invoice expired) and that storage is gone, the customer can't refund. To avoid this, offer a refund file for download right before the customer pays. The customer can then refund after the timelock from any SDK client, in another browser or wallet.
+
+Refund files cover swaps funded from an on-chain Bitcoin HTLC: `bitcoin_to_lightning`, `bitcoin_to_evm` and `btc_to_arkade`.
+
+```ts
+import { parseSwapRefundFile } from "@satora/swap";
+
+// Before the customer pays: offer the file for download.
+const json = await client.exportSwapRefundFile(swap.id);
+const url = URL.createObjectURL(new Blob([json], { type: "application/json" }));
+// <a href={url} download={`satora-refund-${swap.id}.json`}>Download refund file</a>
+
+// Later, in any client (other wallet, other browser):
+const file = parseSwapRefundFile(text); // Optional: inspect network, apiUrl and refundLocktime first
+const stored = await client.importSwapRefundFile(text);
+const result = await client.refundSwap(stored.swapId, {
+  destinationAddress: "bc1q...",
+});
+```
+
+- `exportSwapRefundFile(swapId)` returns versioned JSON (`format: "satora-swap-refund"`, `version: 1`). It holds the swap's own keys, its HTLC terms, the network and the API URL. It never contains the wallet mnemonic.
+- `importSwapRefundFile(data)` checks that the keys rebuild the file's HTLC address, then stores the swap so `refundSwap` works. A swap already stored under the same key is kept as is. A swap stored under a different key is refused and never overwritten.
+- `parseSwapRefundFile(data)` runs the same checks without storing anything.
+- `swapRefundTerms(data)` returns the HTLC terms and refund key that `buildOnchainRefundTransaction` needs, so you can build the refund without a `Client` or the swap API.
+
+The refund itself still asks the API for the chain's median time past (`/mtp`) and Esplora or Electrum for the funding output. Use a client pointed at the API and network the file names.
+
+<Warning>
+**Treat a refund file like a private key.** Anyone holding it controls the swap: while the swap is live they can claim its payout, and after the timelock they can refund the locked BTC.
+</Warning>
+
+---
+
 ## Important Notes
 
 <Info>

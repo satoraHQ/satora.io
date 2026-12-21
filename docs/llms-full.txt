@@ -997,6 +997,28 @@ Important notes:
 1. Onchain HTLCs have longer locktimes (24h on mainnet) than VHTLCs
 2. You'll pay standard BTC transaction fees for the refund
 
+#### Refund from a refund file
+
+SDK-only: refund files need `@satora/swap` 1.15.0 or later. The Satora web app can't import refund files yet, so import them with an SDK client.
+
+When a swap runs in a customer's browser, its refund key lives only in that browser's storage. Offer a refund file for download right before the customer pays, so a failed swap (paid late, underpaid, invoice expired) can still be refunded after the timelock from any SDK client. Refund files cover `bitcoin_to_lightning`, `bitcoin_to_evm` and `btc_to_arkade`.
+
+```ts
+import { parseSwapRefundFile } from "@satora/swap";
+
+// Before the customer pays: offer the file for download.
+const json = await client.exportSwapRefundFile(swap.id);
+
+// Later, in any client (other wallet, other browser):
+const file = parseSwapRefundFile(text); // Optional: inspect network, apiUrl and refundLocktime first
+const stored = await client.importSwapRefundFile(text);
+const result = await client.refundSwap(stored.swapId, {
+  destinationAddress: "bc1q...",
+});
+```
+
+The file is versioned JSON (`format: "satora-swap-refund"`, `version: 1`) with the swap's own keys, its HTLC terms, network and API URL. It never contains the wallet mnemonic. Import checks that the keys rebuild the HTLC address and never overwrites a swap stored under a different key. `swapRefundTerms(data)` returns what `buildOnchainRefundTransaction` needs, so a refund can be built without a `Client` or the swap API. The refund still asks the API for `/mtp` and Esplora or Electrum for the funding output, so use a client pointed at the API and network the file names. Treat the file like a private key: anyone holding it can claim the swap's payout while it is live and refund the locked BTC after the timelock.
+
 ---
 
 ### Refund EVM HTLC
