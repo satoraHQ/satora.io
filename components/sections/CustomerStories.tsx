@@ -44,7 +44,7 @@ const STORIES: Story[] = [
     description:
       "Arkade embeds Satora via iframe so users can swap between off-chain Bitcoin and stablecoins without leaving the wallet.",
     tag: "Arkade ↔ EVM · Iframe",
-    video: "/assets/videos/arkade_iframe_demo.mov",
+    video: "/assets/videos/arkade_iframe_demo.mp4",
   },
   {
     name: "Hodl Hodl",
